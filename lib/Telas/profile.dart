@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
-
+import '../services/localizacao_service.dart';                         // ★ NOVO
+import 'package:google_maps_flutter/google_maps_flutter.dart';         // ★ NOVO
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import '../widget/ofensiva.dart';
 import '../domain/estado.dart';
 import '../api/estado_service.dart';
@@ -20,6 +23,13 @@ class _ProfileState extends State<Profile> {
   late Future<List<Perfil>> _futurePerfis;
   Estado? _estadoSelecionado;
 
+  final LocalizacaoService _localizacaoService = LocalizacaoService();
+  GoogleMapController? _mapController;
+  LatLng? _minhaPosicao;
+  double? _distanciaKm;
+  bool _carregandoLocalizacao = false;
+
+  static const LatLng _destino = LatLng(-9.7525, -36.6611);
 
   @override
   void initState() {
@@ -28,8 +38,101 @@ class _ProfileState extends State<Profile> {
     _futurePerfis = FakeApi().buscarPerfis();
   }
 
+  @override
+  void dispose() {
+    _mapController?.dispose();
+    super.dispose();
+  }
+
+  // Método chamado pelo botão
+  Future<void> _mostrarMinhaLocalizacao() async {
+    setState(() => _carregandoLocalizacao = true);
+
+    try {
+      final posicao = await _localizacaoService.obterPosicaoAtual();
+
+      final distanciaMetros = _localizacaoService.calcularDistancia(
+        posicao.latitude,
+        posicao.longitude,
+        _destino.latitude,
+        _destino.longitude,
+      );
+
+      setState(() {
+        _minhaPosicao = LatLng(posicao.latitude, posicao.longitude);
+        _distanciaKm = distanciaMetros / 1000;
+      });
+
+      await _ajustarCamera();
+
+      // espera os marcadores serem desenhados e abre o balão com a distância
+      await Future.delayed(const Duration(milliseconds: 400));
+      await _mapController?.showMarkerInfoWindow(const MarkerId('destino'));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString())),
+      );
+    } finally {
+      if (mounted) setState(() => _carregandoLocalizacao = false);
+    }
+  }
+
+  // Enquadra os dois marcadores na tela
+  Future<void> _ajustarCamera() async {
+    if (_minhaPosicao == null || _mapController == null) return;
+
+    final a = _minhaPosicao!;
+    final b = _destino;
+
+    final bounds = LatLngBounds(
+      southwest: LatLng(
+        a.latitude < b.latitude ? a.latitude : b.latitude,
+        a.longitude < b.longitude ? a.longitude : b.longitude,
+      ),
+      northeast: LatLng(
+        a.latitude > b.latitude ? a.latitude : b.latitude,
+        a.longitude > b.longitude ? a.longitude : b.longitude,
+      ),
+    );
+
+    await _mapController!.animateCamera(CameraUpdate.newLatLngBounds(bounds, 60));
+  }
+
+  // Monta os marcadores (destino sempre; usuário só depois do clique)
+  Set<Marker> _criarMarcadores() {
+    final marcadores = <Marker>{
+      Marker(
+        markerId: const MarkerId('destino'),
+        position: _destino,
+        infoWindow: InfoWindow(
+          title: 'Destino',
+          snippet: _distanciaKm == null
+              ? 'Toque no botão para ver a distância'
+              : 'Distância: ${_distanciaKm!.toStringAsFixed(2)} km',
+        ),
+      ),
+    };
+
+    if (_minhaPosicao != null) {
+      marcadores.add(
+        Marker(
+          markerId: const MarkerId('usuario'),
+          position: _minhaPosicao!,
+          icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueAzure),
+          infoWindow: InfoWindow(
+            title: 'Você está aqui',
+            snippet: 'Distância até o destino: ${_distanciaKm!.toStringAsFixed(2)} km',
+          ),
+        ),
+      );
+    }
+
+    return marcadores;
+  }
 
   @override
+
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
@@ -69,6 +172,9 @@ class _ProfileState extends State<Profile> {
                 containerConquistas(),
                 SizedBox(height: 15),
                 containerPorcent(),
+                SizedBox(height: 15),
+                containerLocalizacao(),
+                SizedBox(height: 30),
               ],
             ),
           ),
@@ -77,6 +183,85 @@ class _ProfileState extends State<Profile> {
     );
   }
 
+  Widget containerLocalizacao() {
+    return Container(
+      width: 350,
+      padding: EdgeInsets.all(15),
+      decoration: BoxDecoration(
+        color: Color(0xFFA770F4),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Minha Localização',
+            style: GoogleFonts.comicNeue(
+              fontSize: 22,
+              color: Colors.white,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          SizedBox(height: 10),
+
+          // Mapa
+          ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: SizedBox(
+              height: 250,
+              child: GoogleMap(
+                mapType: MapType.normal,
+                initialCameraPosition: CameraPosition(target: _destino, zoom: 13),
+                markers: _criarMarcadores(),
+                onMapCreated: (controller) => _mapController = controller,
+                // permite mexer no mapa sem rolar a tela junto
+                gestureRecognizers: {
+                  Factory<OneSequenceGestureRecognizer>(
+                          () => EagerGestureRecognizer()),
+                },
+              ),
+            ),
+          ),
+          SizedBox(height: 10),
+
+          // botao do ngc
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton.icon(
+              onPressed: _carregandoLocalizacao ? null : _mostrarMinhaLocalizacao,
+              icon: _carregandoLocalizacao
+                  ? SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+                  : Icon(Icons.my_location),
+              label: Text(
+                'Ver minha localização',
+                style: GoogleFonts.comicNeue(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+          ),
+
+          // Texto com a distância
+          if (_distanciaKm != null) ...[
+            SizedBox(height: 10),
+            Text(
+              'Você está a ${_distanciaKm!.toStringAsFixed(2)} km do destino',
+              style: GoogleFonts.comicNeue(
+                fontSize: 19,
+                color: Colors.amber,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 
   Widget containerEstado() {
     return Container(
