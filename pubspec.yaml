@@ -43,6 +43,7 @@ dependencies:
   url_launcher:
   geocoding:
   google_maps_flutter:
+  geolocator:
 
 dev_dependencies:
   flutter_test:
